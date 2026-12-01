@@ -1,0 +1,4 @@
+bin/
+bpf/headers/vmlinux.h
+*.json
+!go.mod
