@@ -74,28 +74,30 @@ type TailtraceVfsInflight struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	TailtraceMapConfigMap           = "config_map"
-	TailtraceMapEvents              = "events"
-	TailtraceMapInflightBlock       = "inflight_block"
-	TailtraceMapInflightOffcpu      = "inflight_offcpu"
-	TailtraceMapInflightVfs         = "inflight_vfs"
-	TailtraceMapSockOwners          = "sock_owners"
-	TailtraceMapStackTraces         = "stack_traces"
-	TailtraceMapStatsMap            = "stats_map"
-	TailtraceMapTargetPids          = "target_pids"
-	TailtraceProgKpTcpRecvmsg       = "kp_tcp_recvmsg"
-	TailtraceProgKpTcpSendmsg       = "kp_tcp_sendmsg"
-	TailtraceProgKpVfsFsync         = "kp_vfs_fsync"
-	TailtraceProgKpVfsRead          = "kp_vfs_read"
-	TailtraceProgKpVfsWrite         = "kp_vfs_write"
-	TailtraceProgKrpVfsFsync        = "krp_vfs_fsync"
-	TailtraceProgKrpVfsRead         = "krp_vfs_read"
-	TailtraceProgKrpVfsWrite        = "krp_vfs_write"
-	TailtraceProgTpBlockRqComplete  = "tp_block_rq_complete"
-	TailtraceProgTpBlockRqIssue     = "tp_block_rq_issue"
-	TailtraceProgTpPageCacheMiss    = "tp_page_cache_miss"
-	TailtraceProgTpSchedSwitch      = "tp_sched_switch"
-	TailtraceProgTpTcpRetransmitSkb = "tp_tcp_retransmit_skb"
+	TailtraceMapConfigMap            = "config_map"
+	TailtraceMapEvents               = "events"
+	TailtraceMapInflightBlock        = "inflight_block"
+	TailtraceMapInflightOffcpu       = "inflight_offcpu"
+	TailtraceMapInflightVfs          = "inflight_vfs"
+	TailtraceMapSockOwners           = "sock_owners"
+	TailtraceMapStackTraces          = "stack_traces"
+	TailtraceMapStatsMap             = "stats_map"
+	TailtraceMapTargetPids           = "target_pids"
+	TailtraceProgKpTcpRecvmsg        = "kp_tcp_recvmsg"
+	TailtraceProgKpTcpSendmsg        = "kp_tcp_sendmsg"
+	TailtraceProgKpVfsRead           = "kp_vfs_read"
+	TailtraceProgKpVfsWrite          = "kp_vfs_write"
+	TailtraceProgKrpVfsRead          = "krp_vfs_read"
+	TailtraceProgKrpVfsWrite         = "krp_vfs_write"
+	TailtraceProgTpBlockRqComplete   = "tp_block_rq_complete"
+	TailtraceProgTpBlockRqIssue      = "tp_block_rq_issue"
+	TailtraceProgTpPageCacheMiss     = "tp_page_cache_miss"
+	TailtraceProgTpSchedSwitch       = "tp_sched_switch"
+	TailtraceProgTpSysEnterFdatasync = "tp_sys_enter_fdatasync"
+	TailtraceProgTpSysEnterFsync     = "tp_sys_enter_fsync"
+	TailtraceProgTpSysExitFdatasync  = "tp_sys_exit_fdatasync"
+	TailtraceProgTpSysExitFsync      = "tp_sys_exit_fsync"
+	TailtraceProgTpTcpRetransmitSkb  = "tp_tcp_retransmit_skb"
 )
 
 // LoadTailtrace returns the embedded CollectionSpec for Tailtrace.
@@ -140,19 +142,21 @@ type TailtraceSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type TailtraceProgramSpecs struct {
-	KpTcpRecvmsg       *ebpf.ProgramSpec `ebpf:"kp_tcp_recvmsg"`
-	KpTcpSendmsg       *ebpf.ProgramSpec `ebpf:"kp_tcp_sendmsg"`
-	KpVfsFsync         *ebpf.ProgramSpec `ebpf:"kp_vfs_fsync"`
-	KpVfsRead          *ebpf.ProgramSpec `ebpf:"kp_vfs_read"`
-	KpVfsWrite         *ebpf.ProgramSpec `ebpf:"kp_vfs_write"`
-	KrpVfsFsync        *ebpf.ProgramSpec `ebpf:"krp_vfs_fsync"`
-	KrpVfsRead         *ebpf.ProgramSpec `ebpf:"krp_vfs_read"`
-	KrpVfsWrite        *ebpf.ProgramSpec `ebpf:"krp_vfs_write"`
-	TpBlockRqComplete  *ebpf.ProgramSpec `ebpf:"tp_block_rq_complete"`
-	TpBlockRqIssue     *ebpf.ProgramSpec `ebpf:"tp_block_rq_issue"`
-	TpPageCacheMiss    *ebpf.ProgramSpec `ebpf:"tp_page_cache_miss"`
-	TpSchedSwitch      *ebpf.ProgramSpec `ebpf:"tp_sched_switch"`
-	TpTcpRetransmitSkb *ebpf.ProgramSpec `ebpf:"tp_tcp_retransmit_skb"`
+	KpTcpRecvmsg        *ebpf.ProgramSpec `ebpf:"kp_tcp_recvmsg"`
+	KpTcpSendmsg        *ebpf.ProgramSpec `ebpf:"kp_tcp_sendmsg"`
+	KpVfsRead           *ebpf.ProgramSpec `ebpf:"kp_vfs_read"`
+	KpVfsWrite          *ebpf.ProgramSpec `ebpf:"kp_vfs_write"`
+	KrpVfsRead          *ebpf.ProgramSpec `ebpf:"krp_vfs_read"`
+	KrpVfsWrite         *ebpf.ProgramSpec `ebpf:"krp_vfs_write"`
+	TpBlockRqComplete   *ebpf.ProgramSpec `ebpf:"tp_block_rq_complete"`
+	TpBlockRqIssue      *ebpf.ProgramSpec `ebpf:"tp_block_rq_issue"`
+	TpPageCacheMiss     *ebpf.ProgramSpec `ebpf:"tp_page_cache_miss"`
+	TpSchedSwitch       *ebpf.ProgramSpec `ebpf:"tp_sched_switch"`
+	TpSysEnterFdatasync *ebpf.ProgramSpec `ebpf:"tp_sys_enter_fdatasync"`
+	TpSysEnterFsync     *ebpf.ProgramSpec `ebpf:"tp_sys_enter_fsync"`
+	TpSysExitFdatasync  *ebpf.ProgramSpec `ebpf:"tp_sys_exit_fdatasync"`
+	TpSysExitFsync      *ebpf.ProgramSpec `ebpf:"tp_sys_exit_fsync"`
+	TpTcpRetransmitSkb  *ebpf.ProgramSpec `ebpf:"tp_tcp_retransmit_skb"`
 }
 
 // TailtraceMapSpecs contains maps before they are loaded into the kernel.
@@ -231,35 +235,39 @@ type TailtraceVariables struct {
 //
 // It can be passed to LoadTailtraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type TailtracePrograms struct {
-	KpTcpRecvmsg       *ebpf.Program `ebpf:"kp_tcp_recvmsg"`
-	KpTcpSendmsg       *ebpf.Program `ebpf:"kp_tcp_sendmsg"`
-	KpVfsFsync         *ebpf.Program `ebpf:"kp_vfs_fsync"`
-	KpVfsRead          *ebpf.Program `ebpf:"kp_vfs_read"`
-	KpVfsWrite         *ebpf.Program `ebpf:"kp_vfs_write"`
-	KrpVfsFsync        *ebpf.Program `ebpf:"krp_vfs_fsync"`
-	KrpVfsRead         *ebpf.Program `ebpf:"krp_vfs_read"`
-	KrpVfsWrite        *ebpf.Program `ebpf:"krp_vfs_write"`
-	TpBlockRqComplete  *ebpf.Program `ebpf:"tp_block_rq_complete"`
-	TpBlockRqIssue     *ebpf.Program `ebpf:"tp_block_rq_issue"`
-	TpPageCacheMiss    *ebpf.Program `ebpf:"tp_page_cache_miss"`
-	TpSchedSwitch      *ebpf.Program `ebpf:"tp_sched_switch"`
-	TpTcpRetransmitSkb *ebpf.Program `ebpf:"tp_tcp_retransmit_skb"`
+	KpTcpRecvmsg        *ebpf.Program `ebpf:"kp_tcp_recvmsg"`
+	KpTcpSendmsg        *ebpf.Program `ebpf:"kp_tcp_sendmsg"`
+	KpVfsRead           *ebpf.Program `ebpf:"kp_vfs_read"`
+	KpVfsWrite          *ebpf.Program `ebpf:"kp_vfs_write"`
+	KrpVfsRead          *ebpf.Program `ebpf:"krp_vfs_read"`
+	KrpVfsWrite         *ebpf.Program `ebpf:"krp_vfs_write"`
+	TpBlockRqComplete   *ebpf.Program `ebpf:"tp_block_rq_complete"`
+	TpBlockRqIssue      *ebpf.Program `ebpf:"tp_block_rq_issue"`
+	TpPageCacheMiss     *ebpf.Program `ebpf:"tp_page_cache_miss"`
+	TpSchedSwitch       *ebpf.Program `ebpf:"tp_sched_switch"`
+	TpSysEnterFdatasync *ebpf.Program `ebpf:"tp_sys_enter_fdatasync"`
+	TpSysEnterFsync     *ebpf.Program `ebpf:"tp_sys_enter_fsync"`
+	TpSysExitFdatasync  *ebpf.Program `ebpf:"tp_sys_exit_fdatasync"`
+	TpSysExitFsync      *ebpf.Program `ebpf:"tp_sys_exit_fsync"`
+	TpTcpRetransmitSkb  *ebpf.Program `ebpf:"tp_tcp_retransmit_skb"`
 }
 
 func (p *TailtracePrograms) Close() error {
 	return _TailtraceClose(
 		p.KpTcpRecvmsg,
 		p.KpTcpSendmsg,
-		p.KpVfsFsync,
 		p.KpVfsRead,
 		p.KpVfsWrite,
-		p.KrpVfsFsync,
 		p.KrpVfsRead,
 		p.KrpVfsWrite,
 		p.TpBlockRqComplete,
 		p.TpBlockRqIssue,
 		p.TpPageCacheMiss,
 		p.TpSchedSwitch,
+		p.TpSysEnterFdatasync,
+		p.TpSysEnterFsync,
+		p.TpSysExitFdatasync,
+		p.TpSysExitFsync,
 		p.TpTcpRetransmitSkb,
 	)
 }

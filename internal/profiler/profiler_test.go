@@ -62,3 +62,12 @@ func TestComputePercentileNs(t *testing.T) {
 		t.Fatalf("expected p99 in [1048576, 2097151], got %d", p99)
 	}
 }
+
+func TestIsIdleWaitStack(t *testing.T) {
+	if !isIdleWaitStack([]string{"__schedule+0x6f2", "do_epoll_wait+0x534"}) {
+		t.Fatal("expected do_epoll_wait stack to be classified as idle wait")
+	}
+	if isIdleWaitStack([]string{"__schedule+0x6f2", "futex_wait_queue+0x60"}) {
+		t.Fatal("did not expect futex_wait_queue stack to be classified as idle wait")
+	}
+}

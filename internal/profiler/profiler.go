@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -328,6 +329,9 @@ func Run(ctx context.Context, opts Options) (*ReportData, error) {
 		}
 
 		ev := decodeEvent(&raw, enr)
+		if ev.Type == EventOffCPU && isIdleWaitStack(ev.Stack) {
+			continue
+		}
 		tracker.Add(ev)
 		if opts.OnEvent != nil {
 			opts.OnEvent(ev)
@@ -367,8 +371,18 @@ func attachProbes(objs *ebpfgen.TailtraceObjects) ([]link.Link, error) {
 		{"kretprobe/vfs_read", func() (link.Link, error) { return link.Kretprobe("vfs_read", objs.KrpVfsRead, nil) }},
 		{"kprobe/vfs_write", func() (link.Link, error) { return link.Kprobe("vfs_write", objs.KpVfsWrite, nil) }},
 		{"kretprobe/vfs_write", func() (link.Link, error) { return link.Kretprobe("vfs_write", objs.KrpVfsWrite, nil) }},
-		{"kprobe/vfs_fsync_range", func() (link.Link, error) { return link.Kprobe("vfs_fsync_range", objs.KpVfsFsync, nil) }},
-		{"kretprobe/vfs_fsync_range", func() (link.Link, error) { return link.Kretprobe("vfs_fsync_range", objs.KrpVfsFsync, nil) }},
+		{"tp/sys_enter_fsync", func() (link.Link, error) {
+			return link.Tracepoint("syscalls", "sys_enter_fsync", objs.TpSysEnterFsync, nil)
+		}},
+		{"tp/sys_exit_fsync", func() (link.Link, error) {
+			return link.Tracepoint("syscalls", "sys_exit_fsync", objs.TpSysExitFsync, nil)
+		}},
+		{"tp/sys_enter_fdatasync", func() (link.Link, error) {
+			return link.Tracepoint("syscalls", "sys_enter_fdatasync", objs.TpSysEnterFdatasync, nil)
+		}},
+		{"tp/sys_exit_fdatasync", func() (link.Link, error) {
+			return link.Tracepoint("syscalls", "sys_exit_fdatasync", objs.TpSysExitFdatasync, nil)
+		}},
 		{"kprobe/tcp_sendmsg", func() (link.Link, error) { return link.Kprobe("tcp_sendmsg", objs.KpTcpSendmsg, nil) }},
 		{"kprobe/tcp_recvmsg", func() (link.Link, error) { return link.Kprobe("tcp_recvmsg", objs.KpTcpRecvmsg, nil) }},
 		{"tp/tcp_retransmit_skb", func() (link.Link, error) { return link.Tracepoint("tcp", "tcp_retransmit_skb", objs.TpTcpRetransmitSkb, nil) }},
@@ -514,11 +528,14 @@ func decodeEvent(raw *RawEvent, enr *enricher) Event {
 	}
 
 	switch evType {
-	case EventVFSRead, EventVFSWrite, EventFsync:
+	case EventVFSRead, EventVFSWrite:
 		ev.Target = resolveName(raw.PID, name, enr)
 		if raw.Bytes > 0 {
 			ev.Details = fmt.Sprintf("%d B", raw.Bytes)
 		}
+	case EventFsync:
+		ev.Bytes = 0
+		ev.Target = resolveFD(raw.PID, raw.Bytes)
 	case EventTCPRetransmit:
 		src := formatIP(raw.Family, raw.Saddr)
 		dst := formatIP(raw.Family, raw.Daddr)
@@ -542,6 +559,25 @@ func decodeEvent(raw *RawEvent, enr *enricher) Event {
 	}
 
 	return ev
+}
+
+func resolveFD(pid uint32, fd uint64) string {
+	if target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", pid, fd)); err == nil && target != "" {
+		return target
+	}
+	return fmt.Sprintf("fd:%d", fd)
+}
+
+func isIdleWaitStack(stack []string) bool {
+	for _, frame := range stack {
+		if strings.Contains(frame, "do_epoll_wait") ||
+			strings.Contains(frame, "ep_poll") ||
+			strings.Contains(frame, "do_sys_poll") ||
+			strings.Contains(frame, "core_sys_select") {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveSession(pid uint32, enr *enricher) string {

@@ -243,6 +243,10 @@ static __always_inline int enter_vfs(__u8 type, struct file *file, __u64 size)
 	val.size = size;
 	fill_dentry_name(file, val.name, sizeof(val.name), &val.dev);
 
+	// Skip kernel pseudo-FDs like [signalfd], [eventfd], [timerfd], [pidfd]
+	if (val.name[0] == '[')
+		return 0;
+
 	__u64 key = ((__u64)tid << 8) | type;
 	bpf_map_update_elem(&inflight_vfs, &key, &val, BPF_ANY);
 	return 0;
@@ -311,16 +315,49 @@ int BPF_KRETPROBE(krp_vfs_write, ssize_t ret)
 	return exit_vfs(EVENT_VFS_WRITE, ret);
 }
 
-SEC("kprobe/vfs_fsync_range")
-int BPF_KPROBE(kp_vfs_fsync, struct file *file, loff_t start, loff_t end, int datasync)
+static __always_inline int enter_fsync_fd(__u64 fd)
 {
-	return enter_vfs(EVENT_FSYNC, file, 0);
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 tgid = id >> 32;
+	__u32 tid = (__u32)id;
+
+	if (!is_pid_tracked(tgid))
+		return 0;
+
+	struct vfs_inflight val = {};
+	val.ts = bpf_ktime_get_ns();
+	val.size = fd;
+	val.name[0] = 'f';
+	val.name[1] = 'd';
+	val.name[2] = ':';
+
+	__u64 key = ((__u64)tid << 8) | EVENT_FSYNC;
+	bpf_map_update_elem(&inflight_vfs, &key, &val, BPF_ANY);
+	return 0;
 }
 
-SEC("kretprobe/vfs_fsync_range")
-int BPF_KRETPROBE(krp_vfs_fsync, int ret)
+SEC("tracepoint/syscalls/sys_enter_fsync")
+int tp_sys_enter_fsync(struct trace_event_raw_sys_enter *ctx)
 {
-	return exit_vfs(EVENT_FSYNC, ret);
+	return enter_fsync_fd(ctx->args[0]);
+}
+
+SEC("tracepoint/syscalls/sys_exit_fsync")
+int tp_sys_exit_fsync(struct trace_event_raw_sys_exit *ctx)
+{
+	return exit_vfs(EVENT_FSYNC, 0);
+}
+
+SEC("tracepoint/syscalls/sys_enter_fdatasync")
+int tp_sys_enter_fdatasync(struct trace_event_raw_sys_enter *ctx)
+{
+	return enter_fsync_fd(ctx->args[0]);
+}
+
+SEC("tracepoint/syscalls/sys_exit_fdatasync")
+int tp_sys_exit_fdatasync(struct trace_event_raw_sys_exit *ctx)
+{
+	return exit_vfs(EVENT_FSYNC, 0);
 }
 
 SEC("kprobe/tcp_sendmsg")

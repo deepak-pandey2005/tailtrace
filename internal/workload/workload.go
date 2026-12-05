@@ -217,7 +217,9 @@ func runClickHouseWorkload(ctx context.Context, httpURL, table string, rows int,
 			table, rows,
 		)
 		if err := execClickHouseSQL(ctx, httpURL, insertSQL); err != nil {
-			logf("tailtrace: clickhouse workload insert error: %v", err)
+			if ctx.Err() == nil {
+				logf("tailtrace: clickhouse workload insert error: %v", err)
+			}
 			return
 		}
 		selectSQL := fmt.Sprintf(
@@ -268,7 +270,9 @@ func runPostgresWorkload(ctx context.Context, dsn, table string, rows int, logf 
 			table, rows, table,
 		)
 		if err := execPSQL(ctx, dsn, sql); err != nil {
-			logf("tailtrace: postgres workload query error: %v", err)
+			if ctx.Err() == nil {
+				logf("tailtrace: postgres workload query error: %v", err)
+			}
 			return
 		}
 		select {
