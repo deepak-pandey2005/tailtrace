@@ -23,9 +23,14 @@ make build
 
 ## Usage
 
+Run without flags for the **step-by-step interactive setup wizard**, or pass flags directly:
+
 ```bash
-# Auto-discover Postgres & ClickHouse, capture for 15s, print Top 3 slowest per signal
+# Interactive step-by-step wizard (no flags needed)
 sudo ./bin/tailtrace
+
+# Auto-discover Postgres & ClickHouse, capture for 15s, print Top 3 slowest per signal
+sudo ./bin/tailtrace --target all --duration 15s
 
 # 15-minute Postgres capture with a refreshing Top-N live dashboard every 2s
 sudo ./bin/tailtrace --target postgres --duration 15m --interval 2s

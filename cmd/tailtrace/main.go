@@ -14,11 +14,13 @@ import (
 	"github.com/deepak/tailtrace/internal/discovery"
 	"github.com/deepak/tailtrace/internal/profiler"
 	"github.com/deepak/tailtrace/internal/report"
+	"github.com/deepak/tailtrace/internal/wizard"
 	"github.com/deepak/tailtrace/internal/workload"
 )
 
 func main() {
 	var (
+		interactiveFlag  = flag.Bool("interactive", false, "Run step-by-step interactive setup (also runs automatically when no flags are passed)")
 		targetFlag       = flag.String("target", "all", "Database target to auto-discover: postgres, clickhouse, or all")
 		pidsFlag         = flag.String("pid", "", "Comma-separated list of PIDs to trace (overrides --target auto-discovery)")
 		allProcsFlag     = flag.Bool("all-procs", false, "Trace all processes on the host (useful for testing without a DB)")
@@ -36,47 +38,70 @@ func main() {
 	)
 	flag.Parse()
 
-	pids, err := parsePIDs(*pidsFlag)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "invalid --pid: %v\n", err)
-		os.Exit(2)
+	var sel wizard.Selection
+	if *interactiveFlag || flag.NFlag() == 0 {
+		var err error
+		sel, err = wizard.RunInteractive(os.Stdin, os.Stderr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "setup cancelled: %v\n", err)
+			os.Exit(2)
+		}
+	} else {
+		pids, err := parsePIDs(*pidsFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid --pid: %v\n", err)
+			os.Exit(2)
+		}
+		target := discovery.TargetKind(strings.ToLower(strings.TrimSpace(*targetFlag)))
+		switch target {
+		case discovery.TargetAll, discovery.TargetPostgres, discovery.TargetClickHouse:
+		default:
+			fmt.Fprintf(os.Stderr, "invalid --target %q: must be postgres, clickhouse, or all\n", *targetFlag)
+			os.Exit(2)
+		}
+		wMode := workload.Mode(strings.ToLower(strings.TrimSpace(*workloadFlag)))
+		if wMode == workload.ModeTemp && !*allProcsFlag && len(pids) == 0 {
+			pids = []uint32{uint32(os.Getpid())}
+		}
+		sel = wizard.Selection{
+			Target:       target,
+			PIDs:         pids,
+			AllProcs:     *allProcsFlag,
+			Duration:     *durationFlag,
+			MinLatency:   *minLatFlag,
+			TopN:         *topFlag,
+			Live:         *liveFlag,
+			Interval:     *intervalFlag,
+			JSON:         *jsonFlag,
+			JSONOut:      *jsonOutFlag,
+			Workload:     wMode,
+			DSN:          *dsnFlag,
+			WorkloadRows: *workloadRowsFlag,
+			WorkloadSize: *workloadSizeFlag,
+		}
 	}
 
-	target := discovery.TargetKind(strings.ToLower(strings.TrimSpace(*targetFlag)))
-	switch target {
-	case discovery.TargetAll, discovery.TargetPostgres, discovery.TargetClickHouse:
-	default:
-		fmt.Fprintf(os.Stderr, "invalid --target %q: must be postgres, clickhouse, or all\n", *targetFlag)
-		os.Exit(2)
-	}
-
-	wMode := workload.Mode(strings.ToLower(strings.TrimSpace(*workloadFlag)))
-	if wMode == workload.ModeTemp && !*allProcsFlag && len(pids) == 0 {
-		// Trace the self-workload process when no DB PIDs were specified
-		pids = []uint32{uint32(os.Getpid())}
-	}
-
-	if !*allProcsFlag && len(pids) == 0 {
-		found, err := discovery.FindDBProcesses(target)
+	if !sel.AllProcs && len(sel.PIDs) == 0 {
+		found, err := discovery.FindDBProcesses(sel.Target)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "error discovering DB processes: %v\n", err)
 			os.Exit(1)
 		}
 		if len(found) == 0 {
-			fmt.Fprintf(os.Stderr, "no %s processes found. Start Postgres/ClickHouse, pass --pid, --workload temp, or --all-procs.\n", target)
+			fmt.Fprintf(os.Stderr, "no %s processes found. Start Postgres/ClickHouse, pass --pid, --workload temp, or --all-procs.\n", sel.Target)
 			os.Exit(1)
 		}
-		if !*jsonFlag {
-			fmt.Fprintf(os.Stderr, "tailtrace: discovered %d %s process(es); profiling", len(found), target)
-			if *durationFlag > 0 {
-				fmt.Fprintf(os.Stderr, " for %s", *durationFlag)
+		if !sel.JSON {
+			fmt.Fprintf(os.Stderr, "tailtrace: discovered %d %s process(es); profiling", len(found), sel.Target)
+			if sel.Duration > 0 {
+				fmt.Fprintf(os.Stderr, " for %s", sel.Duration)
 			}
 			fmt.Fprintln(os.Stderr, " (Ctrl+C to stop early)...")
 		}
-	} else if !*jsonFlag {
+	} else if !sel.JSON {
 		fmt.Fprintf(os.Stderr, "tailtrace: starting eBPF profiler")
-		if *durationFlag > 0 {
-			fmt.Fprintf(os.Stderr, " for %s", *durationFlag)
+		if sel.Duration > 0 {
+			fmt.Fprintf(os.Stderr, " for %s", sel.Duration)
 		}
 		fmt.Fprintln(os.Stderr, " (Ctrl+C to stop early)...")
 	}
@@ -84,23 +109,23 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *durationFlag > 0 {
+	if sel.Duration > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *durationFlag)
+		ctx, cancel = context.WithTimeout(ctx, sel.Duration)
 		defer cancel()
 	}
 
-	if wMode != workload.ModeNone {
+	if sel.Workload != workload.ModeNone {
 		logf := func(format string, args ...any) {
-			if !*jsonFlag {
+			if !sel.JSON {
 				fmt.Fprintf(os.Stderr, format+"\n", args...)
 			}
 		}
 		cleanupWorkload, err := workload.Start(ctx, workload.Config{
-			Mode:   wMode,
-			DSN:    *dsnFlag,
-			Rows:   *workloadRowsFlag,
-			SizeMB: *workloadSizeFlag,
+			Mode:   sel.Workload,
+			DSN:    sel.DSN,
+			Rows:   sel.WorkloadRows,
+			SizeMB: sel.WorkloadSize,
 			Logf:   logf,
 		})
 		if err != nil {
@@ -111,20 +136,20 @@ func main() {
 	}
 
 	opts := profiler.Options{
-		Target:     target,
-		PIDs:       pids,
-		Duration:   *durationFlag,
-		MinLatency: *minLatFlag,
-		TopN:       *topFlag,
-		AllProcs:   *allProcsFlag,
-		Interval:   *intervalFlag,
+		Target:     sel.Target,
+		PIDs:       sel.PIDs,
+		Duration:   sel.Duration,
+		MinLatency: sel.MinLatency,
+		TopN:       sel.TopN,
+		AllProcs:   sel.AllProcs,
+		Interval:   sel.Interval,
 	}
-	if !*jsonFlag {
-		if *intervalFlag > 0 {
+	if !sel.JSON {
+		if sel.Interval > 0 {
 			opts.OnSnapshot = func(snap *profiler.ReportData) {
 				report.PrintDashboard(os.Stdout, snap)
 			}
-		} else if *liveFlag {
+		} else if sel.Live {
 			opts.OnEvent = func(ev profiler.Event) {
 				report.PrintLiveEvent(os.Stdout, ev)
 			}
@@ -137,10 +162,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	if *jsonOutFlag != "" {
-		f, err := os.Create(*jsonOutFlag)
+	if sel.JSONOut != "" {
+		f, err := os.Create(sel.JSONOut)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "failed to create %s: %v\n", *jsonOutFlag, err)
+			fmt.Fprintf(os.Stderr, "failed to create %s: %v\n", sel.JSONOut, err)
 			os.Exit(1)
 		}
 		if err := report.PrintJSON(f, data); err != nil {
@@ -151,7 +176,7 @@ func main() {
 		_ = f.Close()
 	}
 
-	if *jsonFlag {
+	if sel.JSON {
 		if err := report.PrintJSON(os.Stdout, data); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to encode JSON: %v\n", err)
 			os.Exit(1)
@@ -159,11 +184,11 @@ func main() {
 		return
 	}
 
-	if *intervalFlag > 0 {
+	if sel.Interval > 0 {
 		report.PrintDashboard(os.Stdout, data)
 		return
 	}
-	if *liveFlag {
+	if sel.Live {
 		fmt.Println()
 	}
 	report.PrintTerminal(os.Stdout, data)
