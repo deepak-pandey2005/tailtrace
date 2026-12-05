@@ -39,3 +39,26 @@ func TestFormatIP(t *testing.T) {
 		t.Fatalf("expected 127.0.0.1, got %s", got)
 	}
 }
+
+func TestComputePercentileNs(t *testing.T) {
+	hist := make([]uint64, 64)
+	// 50 samples in bucket 10 ([1024, 2047])
+	hist[10] = 50
+	// 45 samples in bucket 12 ([4096, 8191])
+	hist[12] = 45
+	// 5 samples in bucket 20 ([1048576, 2097151])
+	hist[20] = 5
+
+	p50 := ComputePercentileNs(hist, 100, 0.50)
+	if p50 < 1024 || p50 > 2047 {
+		t.Fatalf("expected p50 in [1024, 2047], got %d", p50)
+	}
+	p95 := ComputePercentileNs(hist, 100, 0.95)
+	if p95 < 4096 || p95 > 8191 {
+		t.Fatalf("expected p95 in [4096, 8191], got %d", p95)
+	}
+	p99 := ComputePercentileNs(hist, 100, 0.99)
+	if p99 < 1048576 || p99 > 2097151 {
+		t.Fatalf("expected p99 in [1048576, 2097151], got %d", p99)
+	}
+}

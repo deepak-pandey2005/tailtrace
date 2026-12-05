@@ -10,6 +10,8 @@ char LICENSE[] SEC("license") = "Dual MIT/GPL";
 #define AF_INET  2
 #define AF_INET6 10
 #define TASK_RUNNING 0
+#define MAX_STACK_DEPTH 16
+#define HIST_BUCKETS 64
 
 enum event_type {
 	EVENT_VFS_READ        = 1,
@@ -32,6 +34,7 @@ struct tailtrace_stat {
 	__u64 total_ns;
 	__u64 max_ns;
 	__u64 bytes;
+	__u64 hist[HIST_BUCKETS];
 };
 
 struct tailtrace_event {
@@ -42,6 +45,7 @@ struct tailtrace_event {
 	__u32 pid;
 	__u32 tid;
 	__u32 dev;
+	__s32 stack_id;
 	__u16 sport;
 	__u16 dport;
 	__u8  type;
@@ -60,6 +64,12 @@ struct vfs_inflight {
 	__u32 dev;
 	__u32 pad;
 	char  name[32];
+};
+
+struct offcpu_inflight {
+	__u64 ts;
+	__u32 tgid;
+	__s32 stack_id;
 };
 
 struct block_key {
@@ -106,6 +116,13 @@ struct {
 } stats_map SEC(".maps");
 
 struct {
+	__uint(type, BPF_MAP_TYPE_STACK_TRACE);
+	__uint(max_entries, 16384);
+	__uint(key_size, sizeof(__u32));
+	__uint(value_size, MAX_STACK_DEPTH * sizeof(__u64));
+} stack_traces SEC(".maps");
+
+struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 4 * 1024 * 1024);
 } events SEC(".maps");
@@ -121,7 +138,7 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
 	__type(key, __u32); // tid
-	__type(value, __u64); // offcpu start ts
+	__type(value, struct offcpu_inflight);
 } inflight_offcpu SEC(".maps");
 
 struct {
@@ -153,6 +170,18 @@ static __always_inline bool is_pid_tracked(__u32 tgid)
 	return found != NULL;
 }
 
+static __always_inline __u32 log2_u64(__u64 v)
+{
+	__u32 r = 0;
+	if (v >= (1ULL << 32)) { v >>= 32; r += 32; }
+	if (v >= (1ULL << 16)) { v >>= 16; r += 16; }
+	if (v >= (1ULL << 8))  { v >>= 8;  r += 8;  }
+	if (v >= (1ULL << 4))  { v >>= 4;  r += 4;  }
+	if (v >= (1ULL << 2))  { v >>= 2;  r += 2;  }
+	if (v >= (1ULL << 1))  {           r += 1;  }
+	return r;
+}
+
 static __always_inline void record_stat(__u32 type, __u64 duration_ns, __u64 bytes)
 {
 	if (type >= 8)
@@ -165,6 +194,13 @@ static __always_inline void record_stat(__u32 type, __u64 duration_ns, __u64 byt
 	st->bytes += bytes;
 	if (duration_ns > st->max_ns)
 		st->max_ns = duration_ns;
+	if (duration_ns > 0) {
+		__u32 bucket = log2_u64(duration_ns);
+		if (bucket < HIST_BUCKETS)
+			st->hist[bucket] += 1;
+	} else {
+		st->hist[0] += 1;
+	}
 }
 
 static __always_inline bool passes_min_lat(__u64 duration_ns)
@@ -239,6 +275,7 @@ static __always_inline int exit_vfs(__u8 type, long ret)
 			e->pid = tgid;
 			e->tid = tid;
 			e->dev = val->dev;
+			e->stack_id = -1;
 			e->type = type;
 			bpf_get_current_comm(&e->comm, sizeof(e->comm));
 			__builtin_memcpy(e->name, val->name, sizeof(e->name));
@@ -357,6 +394,7 @@ int tp_tcp_retransmit_skb(struct trace_event_raw_tcp_retransmit_skb *ctx)
 	e->duration_ns = srtt_ns;
 	e->pid = tgid;
 	e->tid = tid;
+	e->stack_id = -1;
 	e->type = EVENT_TCP_RETRANSMIT;
 	e->family = (__u8)ctx->family;
 	e->sport = ctx->sport;
@@ -391,16 +429,22 @@ int tp_sched_switch(struct trace_event_raw_sched_switch *ctx)
 		struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 		__u32 prev_tgid = BPF_CORE_READ(task, tgid);
 		if (is_pid_tracked(prev_tgid)) {
-			bpf_map_update_elem(&inflight_offcpu, &prev_tid, &now, BPF_ANY);
+			struct offcpu_inflight val = {};
+			val.ts = now;
+			val.tgid = prev_tgid;
+			val.stack_id = (__s32)bpf_get_stackid(ctx, &stack_traces, 0);
+			bpf_map_update_elem(&inflight_offcpu, &prev_tid, &val, BPF_ANY);
 		}
 	}
 
 	// Check if next was waiting off-CPU
 	__u32 next_tid = (__u32)ctx->next_pid;
 	if (next_tid > 0) {
-		__u64 *start_ts = bpf_map_lookup_elem(&inflight_offcpu, &next_tid);
-		if (start_ts) {
-			__u64 dur = now > *start_ts ? (now - *start_ts) : 0;
+		struct offcpu_inflight *val = bpf_map_lookup_elem(&inflight_offcpu, &next_tid);
+		if (val) {
+			__u64 dur = now > val->ts ? (now - val->ts) : 0;
+			__u32 tgid = val->tgid;
+			__s32 stack_id = val->stack_id;
 			bpf_map_delete_elem(&inflight_offcpu, &next_tid);
 
 			record_stat(EVENT_OFFCPU, dur, 0);
@@ -411,8 +455,9 @@ int tp_sched_switch(struct trace_event_raw_sched_switch *ctx)
 					__builtin_memset(e, 0, sizeof(*e));
 					e->timestamp_ns = now;
 					e->duration_ns = dur;
-					e->pid = next_tid; // userspace maps tid->tgid if needed
+					e->pid = tgid;
 					e->tid = next_tid;
+					e->stack_id = stack_id;
 					e->type = EVENT_OFFCPU;
 					bpf_probe_read_kernel_str(e->comm, sizeof(e->comm), ctx->next_comm);
 					bpf_ringbuf_submit(e, 0);
@@ -475,6 +520,7 @@ int tp_block_rq_complete(struct trace_event_raw_block_rq_completion *ctx)
 			e->pid = val->pid;
 			e->tid = val->tid;
 			e->dev = ctx->dev;
+			e->stack_id = -1;
 			e->type = EVENT_BLOCK_IO;
 			__builtin_memcpy(e->comm, val->comm, sizeof(e->comm));
 			__builtin_memcpy(e->name, val->rwbs, sizeof(val->rwbs));

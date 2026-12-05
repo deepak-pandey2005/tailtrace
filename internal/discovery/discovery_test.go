@@ -3,6 +3,7 @@ package discovery
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +58,42 @@ func TestClassifyAndFindDBProcesses(t *testing.T) {
 	}
 	if len(chOnly) != 1 || chOnly[0].PID != 5678 {
 		t.Fatalf("unexpected clickhouse filter result: %+v", chOnly)
+	}
+}
+
+func TestParseKallsymsAndResolve(t *testing.T) {
+	sample := `
+ffffffff81001000 T startup_64
+ffffffff81100000 t futex_wait_queue
+ffffffff81100200 T schedule
+0000000000000000 T restricted_sym
+`
+	ks := ParseKallsyms(strings.NewReader(sample))
+	if got := ks.Resolve(0xffffffff81100040); got != "futex_wait_queue+0x40" {
+		t.Fatalf("expected futex_wait_queue+0x40, got %s", got)
+	}
+	if got := ks.Resolve(0xffffffff81100200); got != "schedule" {
+		t.Fatalf("expected schedule, got %s", got)
+	}
+	stack := ks.ResolveStack([]uint64{0xffffffff81100040, 0xffffffff81100200, 0}, 5)
+	if len(stack) != 2 || stack[0] != "futex_wait_queue+0x40" || stack[1] != "schedule" {
+		t.Fatalf("unexpected resolved stack: %+v", stack)
+	}
+}
+
+func TestParseSessionCmdline(t *testing.T) {
+	s1 := ParseSessionCmdline("postgres: deepak orders_db 127.0.0.1(54321) SELECT")
+	if s1.User != "deepak" || s1.Database != "orders_db" || s1.Command != "SELECT" || s1.Label != "deepak@orders_db:SELECT" {
+		t.Fatalf("unexpected backend session: %+v", s1)
+	}
+
+	s2 := ParseSessionCmdline("postgres: walwriter")
+	if s2.Role != "walwriter" || s2.Label != "walwriter" {
+		t.Fatalf("unexpected worker session: %+v", s2)
+	}
+
+	s3 := ParseSessionCmdline("/usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml")
+	if s3.Role != "clickhouse-server" {
+		t.Fatalf("unexpected clickhouse session: %+v", s3)
 	}
 }

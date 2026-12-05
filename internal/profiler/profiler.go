@@ -59,7 +59,7 @@ func (t EventType) String() string {
 	}
 }
 
-// RawEvent matches struct tailtrace_event in bpf/tailtrace.c (136 bytes with 8-byte alignment).
+// RawEvent matches struct tailtrace_event in bpf/tailtrace.c (136 bytes).
 type RawEvent struct {
 	TimestampNs uint64
 	DurationNs  uint64
@@ -68,6 +68,7 @@ type RawEvent struct {
 	PID         uint32
 	TID         uint32
 	Dev         uint32
+	StackID     int32
 	Sport       uint16
 	Dport       uint16
 	Type        uint8
@@ -78,7 +79,6 @@ type RawEvent struct {
 	Daddr       [16]byte
 	Comm        [16]byte
 	Name        [32]byte
-	TrailingPad [4]byte
 }
 
 // Event is the decoded, enriched latency event.
@@ -91,9 +91,11 @@ type Event struct {
 	PID        uint32    `json:"pid"`
 	TID        uint32    `json:"tid"`
 	Comm       string    `json:"comm"`
+	Session    string    `json:"session,omitempty"`
 	Target     string    `json:"target"`
 	Bytes      uint64    `json:"bytes,omitempty"`
 	Details    string    `json:"details,omitempty"`
+	Stack      []string  `json:"stack,omitempty"`
 }
 
 // StatSummary holds aggregated per-event-type statistics from kernel per-CPU maps.
@@ -104,19 +106,22 @@ type StatSummary struct {
 	TotalNs  uint64    `json:"total_ns"`
 	MaxNs    uint64    `json:"max_ns"`
 	AvgNs    uint64    `json:"avg_ns"`
+	P50Ns    uint64    `json:"p50_ns"`
+	P95Ns    uint64    `json:"p95_ns"`
+	P99Ns    uint64    `json:"p99_ns"`
 	Bytes    uint64    `json:"bytes"`
 }
 
 // ReportData is the complete output of a profiling session.
 type ReportData struct {
-	StartedAt  time.Time              `json:"started_at"`
-	EndedAt    time.Time              `json:"ended_at"`
-	Duration   string                 `json:"duration"`
-	Target     string                 `json:"target"`
-	Processes  []discovery.ProcessInfo `json:"processes"`
-	TopN       int                    `json:"top_n"`
-	TopEvents  map[string][]Event     `json:"top_events"`
-	Stats      []StatSummary          `json:"stats"`
+	StartedAt time.Time               `json:"started_at"`
+	EndedAt   time.Time               `json:"ended_at"`
+	Duration  string                  `json:"duration"`
+	Target    string                  `json:"target"`
+	Processes []discovery.ProcessInfo `json:"processes"`
+	TopN      int                     `json:"top_n"`
+	TopEvents map[string][]Event      `json:"top_events"`
+	Stats     []StatSummary           `json:"stats"`
 }
 
 // TopNTracker keeps the top K slowest events per EventType.
@@ -168,13 +173,32 @@ func (t *TopNTracker) Snapshot() map[string][]Event {
 
 // Options configures a profiling run.
 type Options struct {
-	Target      discovery.TargetKind
-	PIDs        []uint32
-	Duration    time.Duration
-	MinLatency  time.Duration
-	TopN        int
-	AllProcs    bool
-	OnEvent     func(Event)
+	Target     discovery.TargetKind
+	PIDs       []uint32
+	Duration   time.Duration
+	MinLatency time.Duration
+	TopN       int
+	AllProcs   bool
+	Interval   time.Duration
+	OnEvent    func(Event)
+	OnSnapshot func(*ReportData)
+}
+
+type cachedFD struct {
+	files     map[string]string
+	fetchedAt time.Time
+}
+
+type cachedSession struct {
+	info      discovery.SessionInfo
+	fetchedAt time.Time
+}
+
+type enricher struct {
+	ksyms    *discovery.KernelSymbols
+	fdCache  map[uint32]cachedFD
+	sessCache map[uint32]cachedSession
+	objs     *ebpfgen.TailtraceObjects
 }
 
 // Run attaches eBPF probes, collects events until ctx is cancelled, and returns the report.
@@ -247,14 +271,47 @@ func Run(ctx context.Context, opts Options) (*ReportData, error) {
 		go refreshTargetPIDs(ctx, opts.Target, &objs, pidSet)
 	}
 
+	startedAt := time.Now()
+	tracker := NewTopNTracker(opts.TopN)
+	targetLabel := formatTargetLabel(opts)
+
+	if opts.Interval > 0 && opts.OnSnapshot != nil {
+		go func() {
+			ticker := time.NewTicker(opts.Interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					now := time.Now()
+					snap := &ReportData{
+						StartedAt: startedAt,
+						EndedAt:   now,
+						Duration:  now.Sub(startedAt).Round(time.Millisecond).String(),
+						Target:    targetLabel,
+						Processes: procs,
+						TopN:      opts.TopN,
+						TopEvents: tracker.Snapshot(),
+						Stats:     readStats(&objs),
+					}
+					opts.OnSnapshot(snap)
+				}
+			}
+		}()
+	}
+
 	go func() {
 		<-ctx.Done()
 		_ = rd.Close()
 	}()
 
-	startedAt := time.Now()
-	tracker := NewTopNTracker(opts.TopN)
-	fdCache := make(map[uint32]map[string]string)
+	enr := &enricher{
+		ksyms:     discovery.LoadKernelSymbols(),
+		fdCache:   make(map[uint32]cachedFD),
+		sessCache: make(map[uint32]cachedSession),
+		objs:      &objs,
+	}
 
 	for {
 		rec, err := rd.Read()
@@ -270,7 +327,7 @@ func Run(ctx context.Context, opts Options) (*ReportData, error) {
 			continue
 		}
 
-		ev := decodeEvent(&raw, fdCache)
+		ev := decodeEvent(&raw, enr)
 		tracker.Add(ev)
 		if opts.OnEvent != nil {
 			opts.OnEvent(ev)
@@ -278,15 +335,6 @@ func Run(ctx context.Context, opts Options) (*ReportData, error) {
 	}
 
 	endedAt := time.Now()
-	stats := readStats(&objs)
-
-	targetLabel := string(opts.Target)
-	if opts.AllProcs {
-		targetLabel = "all-processes"
-	} else if len(opts.PIDs) > 0 {
-		targetLabel = fmt.Sprintf("pids:%v", opts.PIDs)
-	}
-
 	return &ReportData{
 		StartedAt: startedAt,
 		EndedAt:   endedAt,
@@ -295,8 +343,18 @@ func Run(ctx context.Context, opts Options) (*ReportData, error) {
 		Processes: procs,
 		TopN:      opts.TopN,
 		TopEvents: tracker.Snapshot(),
-		Stats:     stats,
+		Stats:     readStats(&objs),
 	}, nil
+}
+
+func formatTargetLabel(opts Options) string {
+	if opts.AllProcs {
+		return "all-processes"
+	}
+	if len(opts.PIDs) > 0 {
+		return fmt.Sprintf("pids:%v", opts.PIDs)
+	}
+	return string(opts.Target)
 }
 
 func attachProbes(objs *ebpfgen.TailtraceObjects) ([]link.Link, error) {
@@ -380,6 +438,7 @@ func readStats(objs *ebpfgen.TailtraceObjects) []StatSummary {
 		var sum StatSummary
 		sum.Type = t
 		sum.TypeName = t.String()
+		var hist [64]uint64
 		for _, c := range perCPU {
 			sum.Count += c.Count
 			sum.TotalNs += c.TotalNs
@@ -387,16 +446,56 @@ func readStats(objs *ebpfgen.TailtraceObjects) []StatSummary {
 			if c.MaxNs > sum.MaxNs {
 				sum.MaxNs = c.MaxNs
 			}
+			for b := range hist {
+				hist[b] += c.Hist[b]
+			}
 		}
 		if sum.Count > 0 {
 			sum.AvgNs = sum.TotalNs / sum.Count
+			if t != EventPageCacheMiss {
+				sum.P50Ns = ComputePercentileNs(hist[:], sum.Count, 0.50)
+				sum.P95Ns = ComputePercentileNs(hist[:], sum.Count, 0.95)
+				sum.P99Ns = ComputePercentileNs(hist[:], sum.Count, 0.99)
+			}
 		}
 		out = append(out, sum)
 	}
 	return out
 }
 
-func decodeEvent(raw *RawEvent, fdCache map[uint32]map[string]string) Event {
+// ComputePercentileNs estimates the q-th quantile (e.g. 0.50, 0.95, 0.99) from a log2 histogram.
+func ComputePercentileNs(hist []uint64, total uint64, q float64) uint64 {
+	if total == 0 || len(hist) == 0 {
+		return 0
+	}
+	target := q * float64(total)
+	var cum uint64
+	for b, count := range hist {
+		if count == 0 {
+			continue
+		}
+		prev := cum
+		cum += count
+		if float64(cum) >= target {
+			lo := uint64(1) << uint(b)
+			hi := (uint64(1) << uint(b+1)) - 1
+			if b == 0 {
+				lo = 0
+				hi = 1
+			}
+			frac := (target - float64(prev)) / float64(count)
+			if frac < 0 {
+				frac = 0
+			} else if frac > 1 {
+				frac = 1
+			}
+			return lo + uint64(frac*float64(hi-lo))
+		}
+	}
+	return 0
+}
+
+func decodeEvent(raw *RawEvent, enr *enricher) Event {
 	evType := EventType(raw.Type)
 	comm := cString(raw.Comm[:])
 	name := cString(raw.Name[:])
@@ -410,12 +509,13 @@ func decodeEvent(raw *RawEvent, fdCache map[uint32]map[string]string) Event {
 		PID:        raw.PID,
 		TID:        raw.TID,
 		Comm:       comm,
+		Session:    resolveSession(raw.PID, enr),
 		Bytes:      raw.Bytes,
 	}
 
 	switch evType {
 	case EventVFSRead, EventVFSWrite, EventFsync:
-		ev.Target = resolveName(raw.PID, name, fdCache)
+		ev.Target = resolveName(raw.PID, name, enr)
 		if raw.Bytes > 0 {
 			ev.Details = fmt.Sprintf("%d B", raw.Bytes)
 		}
@@ -427,6 +527,13 @@ func decodeEvent(raw *RawEvent, fdCache map[uint32]map[string]string) Event {
 	case EventOffCPU:
 		ev.Target = fmt.Sprintf("tid=%d (%s)", raw.TID, comm)
 		ev.Details = "scheduler/lock wait"
+		if raw.StackID >= 0 && enr != nil && enr.objs != nil {
+			key := uint32(raw.StackID)
+			var addrs [16]uint64
+			if err := enr.objs.StackTraces.Lookup(&key, &addrs); err == nil {
+				ev.Stack = enr.ksyms.ResolveStack(addrs[:], 5)
+			}
+		}
 	case EventBlockIO:
 		major := raw.Dev >> 20
 		minor := raw.Dev & ((1 << 20) - 1)
@@ -437,16 +544,36 @@ func decodeEvent(raw *RawEvent, fdCache map[uint32]map[string]string) Event {
 	return ev
 }
 
-func resolveName(pid uint32, dentryName string, fdCache map[uint32]map[string]string) string {
+func resolveSession(pid uint32, enr *enricher) string {
+	if pid == 0 || enr == nil {
+		return ""
+	}
+	now := time.Now()
+	if cached, ok := enr.sessCache[pid]; ok && now.Sub(cached.fetchedAt) < 2*time.Second {
+		return cached.info.Label
+	}
+	info := discovery.ReadSessionInfo(pid)
+	enr.sessCache[pid] = cachedSession{info: info, fetchedAt: now}
+	return info.Label
+}
+
+func resolveName(pid uint32, dentryName string, enr *enricher) string {
 	if dentryName == "" {
 		return "<unknown>"
 	}
-	files, ok := fdCache[pid]
-	if !ok {
-		files = discovery.ResolveOpenFiles(pid)
-		fdCache[pid] = files
+	if enr == nil {
+		return dentryName
 	}
-	if full, found := files[dentryName]; found {
+	now := time.Now()
+	cached, ok := enr.fdCache[pid]
+	if !ok || now.Sub(cached.fetchedAt) > 5*time.Second {
+		cached = cachedFD{
+			files:     discovery.ResolveOpenFiles(pid),
+			fetchedAt: now,
+		}
+		enr.fdCache[pid] = cached
+	}
+	if full, found := cached.files[dentryName]; found {
 		return full
 	}
 	return dentryName

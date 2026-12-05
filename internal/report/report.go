@@ -45,14 +45,24 @@ func PrintLiveEvent(w io.Writer, ev profiler.Event) {
 	if ev.Type == profiler.EventTCPRetransmit {
 		lat = "srtt=" + lat
 	}
-	fmt.Fprintf(w, "[%s] %-14s %-9s pid=%-6d comm=%-15s target=%s %s\n",
-		ts, ev.TypeName, lat, ev.PID, ev.Comm, ev.Target, ev.Details)
+	sess := ""
+	if ev.Session != "" {
+		sess = " [" + ev.Session + "]"
+	}
+	fmt.Fprintf(w, "[%s] %-14s %-9s pid=%-6d comm=%-15s target=%s %s%s\n",
+		ts, ev.TypeName, lat, ev.PID, ev.Comm, ev.Target, ev.Details, sess)
+}
+
+// PrintDashboard clears the terminal and renders a live refreshing report snapshot.
+func PrintDashboard(w io.Writer, data *profiler.ReportData) {
+	fmt.Fprint(w, "\033[H\033[2J")
+	PrintTerminal(w, data)
 }
 
 // PrintTerminal renders a clean, readable summary report.
 func PrintTerminal(w io.Writer, data *profiler.ReportData) {
-	sep := strings.Repeat("=", 78)
-	sub := strings.Repeat("-", 78)
+	sep := strings.Repeat("=", 96)
+	sub := strings.Repeat("-", 96)
 
 	fmt.Fprintln(w, sep)
 	fmt.Fprintf(w, "TAILTRACE DATABASE LATENCY REPORT\n")
@@ -82,19 +92,22 @@ func PrintTerminal(w io.Writer, data *profiler.ReportData) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "SIGNAL SUMMARY")
 	fmt.Fprintln(w, sub)
-	fmt.Fprintf(w, "%-16s %10s %12s %12s %12s\n", "SIGNAL", "COUNT", "AVG LAT", "MAX LAT", "VOLUME")
+	fmt.Fprintf(w, "%-16s %9s %10s %10s %10s %10s %10s %11s\n",
+		"SIGNAL", "COUNT", "AVG", "P50", "P95", "P99", "MAX", "VOLUME")
 	for _, s := range data.Stats {
-		avg := "-"
-		maxLat := "-"
-		vol := "-"
+		avg, p50, p95, p99, maxLat, vol := "-", "-", "-", "-", "-", "-"
 		if s.Count > 0 && s.Type != profiler.EventPageCacheMiss {
 			avg = FormatDurationNs(s.AvgNs)
+			p50 = FormatDurationNs(s.P50Ns)
+			p95 = FormatDurationNs(s.P95Ns)
+			p99 = FormatDurationNs(s.P99Ns)
 			maxLat = FormatDurationNs(s.MaxNs)
 		}
 		if s.Bytes > 0 {
 			vol = FormatBytes(s.Bytes)
 		}
-		fmt.Fprintf(w, "%-16s %10d %12s %12s %12s\n", s.TypeName, s.Count, avg, maxLat, vol)
+		fmt.Fprintf(w, "%-16s %9d %10s %10s %10s %10s %10s %11s\n",
+			s.TypeName, s.Count, avg, p50, p95, p99, maxLat, vol)
 	}
 
 	order := []profiler.EventType{
@@ -126,7 +139,13 @@ func PrintTerminal(w io.Writer, data *profiler.ReportData) {
 			if ev.Details != "" {
 				fmt.Fprintf(w, "  (%s)", ev.Details)
 			}
+			if ev.Session != "" {
+				fmt.Fprintf(w, "  [%s]", ev.Session)
+			}
 			fmt.Fprintln(w)
+			if len(ev.Stack) > 0 {
+				fmt.Fprintf(w, "      kstack: %s\n", strings.Join(ev.Stack, " <- "))
+			}
 		}
 	}
 	fmt.Fprintln(w, sep)

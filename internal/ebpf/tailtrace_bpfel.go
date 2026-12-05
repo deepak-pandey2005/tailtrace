@@ -31,6 +31,13 @@ type TailtraceBlockKey struct {
 	Sector uint64
 }
 
+type TailtraceOffcpuInflight struct {
+	_       structs.HostLayout
+	Ts      uint64
+	Tgid    uint32
+	StackId int32
+}
+
 type TailtraceSockOwner struct {
 	_    structs.HostLayout
 	Pid  uint32
@@ -51,6 +58,7 @@ type TailtraceTailtraceStat struct {
 	TotalNs uint64
 	MaxNs   uint64
 	Bytes   uint64
+	Hist    [64]uint64
 }
 
 type TailtraceVfsInflight struct {
@@ -72,6 +80,7 @@ const (
 	TailtraceMapInflightOffcpu      = "inflight_offcpu"
 	TailtraceMapInflightVfs         = "inflight_vfs"
 	TailtraceMapSockOwners          = "sock_owners"
+	TailtraceMapStackTraces         = "stack_traces"
 	TailtraceMapStatsMap            = "stats_map"
 	TailtraceMapTargetPids          = "target_pids"
 	TailtraceProgKpTcpRecvmsg       = "kp_tcp_recvmsg"
@@ -156,6 +165,7 @@ type TailtraceMapSpecs struct {
 	InflightOffcpu *ebpf.MapSpec `ebpf:"inflight_offcpu"`
 	InflightVfs    *ebpf.MapSpec `ebpf:"inflight_vfs"`
 	SockOwners     *ebpf.MapSpec `ebpf:"sock_owners"`
+	StackTraces    *ebpf.MapSpec `ebpf:"stack_traces"`
 	StatsMap       *ebpf.MapSpec `ebpf:"stats_map"`
 	TargetPids     *ebpf.MapSpec `ebpf:"target_pids"`
 }
@@ -192,6 +202,7 @@ type TailtraceMaps struct {
 	InflightOffcpu *ebpf.Map `ebpf:"inflight_offcpu"`
 	InflightVfs    *ebpf.Map `ebpf:"inflight_vfs"`
 	SockOwners     *ebpf.Map `ebpf:"sock_owners"`
+	StackTraces    *ebpf.Map `ebpf:"stack_traces"`
 	StatsMap       *ebpf.Map `ebpf:"stats_map"`
 	TargetPids     *ebpf.Map `ebpf:"target_pids"`
 }
@@ -204,6 +215,7 @@ func (m *TailtraceMaps) Close() error {
 		m.InflightOffcpu,
 		m.InflightVfs,
 		m.SockOwners,
+		m.StackTraces,
 		m.StatsMap,
 		m.TargetPids,
 	)

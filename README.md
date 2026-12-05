@@ -1,14 +1,16 @@
 # tailtrace
 
-**The 15-Minute Database Latency Profiler** — a single-binary Go + CO-RE eBPF (`cilium/ebpf`) CLI that attaches to local PostgreSQL or ClickHouse instances and reports the top slowest latency events across storage, network, and scheduling.
+**The 15-Minute Database Latency Profiler** — a single-binary Go + CO-RE eBPF (`cilium/ebpf`) CLI that attaches to local PostgreSQL or ClickHouse instances and reports true P50/P95/P99 latency histograms alongside the top slowest events across storage, network, and scheduling.
 
 ## Tracked eBPF Signals
 
 - **`vfs_read` / `vfs_write` / `fsync`** (`kprobe` + `kretprobe`): Captures file read/write/WAL-flush stalls with kernel dentry & `/proc/<pid>/fd` path resolution.
 - **`tcp_retransmit_skb`** (`tracepoint` + `tcp_sendmsg`/`tcp_recvmsg` socket ownership): Attributes TCP retransmissions (with socket SRTT) to database processes even when triggered in softirq.
-- **`sched_switch`** (`tracepoint`): Tracks off-CPU scheduler and lock wait stalls for tracked database threads.
+- **`sched_switch`** (`tracepoint` + `bpf_get_stackid`): Tracks off-CPU scheduler/lock wait latency with accurate TGID attribution and kernel stack traces resolved via `/proc/kallsyms`.
 - **`block_rq_issue` / `block_rq_complete`** (`tracepoint`): Measures block device queue + disk I/O latency by device and sector.
 - **`mm_filemap_add_to_page_cache`** (`tracepoint`): Counts page cache misses per database process.
+- **In-kernel Log2 Histograms**: Per-CPU 64-bucket log2 latency histograms compute accurate `AVG`, `P50`, `P95`, `P99`, and `MAX` latencies even for events below `--min-latency`.
+- **DB Session Enrichment**: Parses `/proc/<pid>/cmdline` to tag Postgres backend events with `[user@db:COMMAND]` or worker role (`walwriter`, `checkpointer`, etc.).
 
 ## Build
 
@@ -25,8 +27,11 @@ make build
 # Auto-discover Postgres & ClickHouse, capture for 15s, print Top 3 slowest per signal
 sudo ./bin/tailtrace
 
-# Target only Postgres for 15 minutes with live streaming
-sudo ./bin/tailtrace --target postgres --duration 15m --live
+# 15-minute Postgres capture with a refreshing Top-N live dashboard every 2s
+sudo ./bin/tailtrace --target postgres --duration 15m --interval 2s
+
+# Stream individual slow events in real time
+sudo ./bin/tailtrace --target postgres --duration 1m --live
 
 # Target specific PIDs and export JSON
 sudo ./bin/tailtrace --pid 1234,1235 --duration 30s --json-out report.json

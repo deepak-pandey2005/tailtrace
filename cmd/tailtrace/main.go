@@ -25,6 +25,7 @@ func main() {
 		minLatFlag   = flag.Duration("min-latency", 10*time.Microsecond, "Minimum event latency to stream to userspace")
 		topFlag      = flag.Int("top", 3, "Number of slowest events to report per category")
 		liveFlag     = flag.Bool("live", false, "Stream events to stdout in real time while capturing")
+		intervalFlag = flag.Duration("interval", 0, "Refresh Top-N live dashboard every interval (e.g. 2s) instead of streaming raw events")
 		jsonFlag     = flag.Bool("json", false, "Output final report as JSON to stdout")
 		jsonOutFlag  = flag.String("json-out", "", "Optional file path to also write JSON report")
 	)
@@ -85,10 +86,17 @@ func main() {
 		MinLatency: *minLatFlag,
 		TopN:       *topFlag,
 		AllProcs:   *allProcsFlag,
+		Interval:   *intervalFlag,
 	}
-	if *liveFlag && !*jsonFlag {
-		opts.OnEvent = func(ev profiler.Event) {
-			report.PrintLiveEvent(os.Stdout, ev)
+	if !*jsonFlag {
+		if *intervalFlag > 0 {
+			opts.OnSnapshot = func(snap *profiler.ReportData) {
+				report.PrintDashboard(os.Stdout, snap)
+			}
+		} else if *liveFlag {
+			opts.OnEvent = func(ev profiler.Event) {
+				report.PrintLiveEvent(os.Stdout, ev)
+			}
 		}
 	}
 
@@ -120,6 +128,10 @@ func main() {
 		return
 	}
 
+	if *intervalFlag > 0 {
+		report.PrintDashboard(os.Stdout, data)
+		return
+	}
 	if *liveFlag {
 		fmt.Println()
 	}
