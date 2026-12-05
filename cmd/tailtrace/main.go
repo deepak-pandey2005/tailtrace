@@ -18,8 +18,15 @@ import (
 	"github.com/deepak/tailtrace/internal/workload"
 )
 
+var (
+	version   = "dev"
+	commit    = "none"
+	buildDate = "unknown"
+)
+
 func main() {
 	var (
+		versionFlag      = flag.Bool("version", false, "Print version information and exit")
 		interactiveFlag  = flag.Bool("interactive", false, "Run step-by-step interactive setup (also runs automatically when no flags are passed)")
 		targetFlag       = flag.String("target", "all", "Database target to auto-discover: postgres, clickhouse, or all")
 		pidsFlag         = flag.String("pid", "", "Comma-separated list of PIDs to trace (overrides --target auto-discovery)")
@@ -37,6 +44,11 @@ func main() {
 		workloadSizeFlag = flag.Int("workload-size", 16, "Temporary file size in MiB for --workload=temp")
 	)
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Printf("tailtrace %s (commit=%s, built=%s)\n", version, commit, buildDate)
+		return
+	}
 
 	var sel wizard.Selection
 	if *interactiveFlag || flag.NFlag() == 0 {

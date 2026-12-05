@@ -14,11 +14,23 @@
 
 ## Build
 
-Requires `go`, `clang`, `bpftool` (for `vmlinux.h` generation), and Linux BTF (`/sys/kernel/btf/vmlinux`).
+Requires `go` (1.22+), and optionally `clang` + `bpftool` + `/sys/kernel/btf/vmlinux` if regenerating eBPF bytecode.
 
 ```bash
-make generate
+# Run vet, race-enabled tests, and build bin/tailtrace
+make all
+
+# Or build directly (uses pre-generated eBPF bytecode embedded in internal/ebpf)
 make build
+
+# Install to /usr/local/bin/tailtrace
+sudo make install
+
+# Regenerate vmlinux.h and eBPF bytecode from local kernel BTF
+make generate
+
+# Build release tarball + SHA256 checksum in dist/
+make release
 ```
 
 ## Usage
