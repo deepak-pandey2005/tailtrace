@@ -14,20 +14,25 @@ import (
 	"github.com/deepak/tailtrace/internal/discovery"
 	"github.com/deepak/tailtrace/internal/profiler"
 	"github.com/deepak/tailtrace/internal/report"
+	"github.com/deepak/tailtrace/internal/workload"
 )
 
 func main() {
 	var (
-		targetFlag   = flag.String("target", "all", "Database target to auto-discover: postgres, clickhouse, or all")
-		pidsFlag     = flag.String("pid", "", "Comma-separated list of PIDs to trace (overrides --target auto-discovery)")
-		allProcsFlag = flag.Bool("all-procs", false, "Trace all processes on the host (useful for testing without a DB)")
-		durationFlag = flag.Duration("duration", 15*time.Second, "Capture duration (e.g. 15s, 5m, 15m); 0 runs until Ctrl+C")
-		minLatFlag   = flag.Duration("min-latency", 10*time.Microsecond, "Minimum event latency to stream to userspace")
-		topFlag      = flag.Int("top", 3, "Number of slowest events to report per category")
-		liveFlag     = flag.Bool("live", false, "Stream events to stdout in real time while capturing")
-		intervalFlag = flag.Duration("interval", 0, "Refresh Top-N live dashboard every interval (e.g. 2s) instead of streaming raw events")
-		jsonFlag     = flag.Bool("json", false, "Output final report as JSON to stdout")
-		jsonOutFlag  = flag.String("json-out", "", "Optional file path to also write JSON report")
+		targetFlag       = flag.String("target", "all", "Database target to auto-discover: postgres, clickhouse, or all")
+		pidsFlag         = flag.String("pid", "", "Comma-separated list of PIDs to trace (overrides --target auto-discovery)")
+		allProcsFlag     = flag.Bool("all-procs", false, "Trace all processes on the host (useful for testing without a DB)")
+		durationFlag     = flag.Duration("duration", 15*time.Second, "Capture duration (e.g. 15s, 5m, 15m); 0 runs until Ctrl+C")
+		minLatFlag       = flag.Duration("min-latency", 10*time.Microsecond, "Minimum event latency to stream to userspace")
+		topFlag          = flag.Int("top", 3, "Number of slowest events to report per category")
+		liveFlag         = flag.Bool("live", false, "Stream events to stdout in real time while capturing")
+		intervalFlag     = flag.Duration("interval", 0, "Refresh Top-N live dashboard every interval (e.g. 2s) instead of streaming raw events")
+		jsonFlag         = flag.Bool("json", false, "Output final report as JSON to stdout")
+		jsonOutFlag      = flag.String("json-out", "", "Optional file path to also write JSON report")
+		workloadFlag     = flag.String("workload", "", "Optional temporary workload while profiling: temp (local I/O) or db (temporary DB table)")
+		dsnFlag          = flag.String("dsn", "", "Database connection string for --workload=db (postgres://... or http://localhost:8123)")
+		workloadRowsFlag = flag.Int("workload-rows", 10000, "Rows per batch for --workload=db")
+		workloadSizeFlag = flag.Int("workload-size", 16, "Temporary file size in MiB for --workload=temp")
 	)
 	flag.Parse()
 
@@ -45,6 +50,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	wMode := workload.Mode(strings.ToLower(strings.TrimSpace(*workloadFlag)))
+	if wMode == workload.ModeTemp && !*allProcsFlag && len(pids) == 0 {
+		// Trace the self-workload process when no DB PIDs were specified
+		pids = []uint32{uint32(os.Getpid())}
+	}
+
 	if !*allProcsFlag && len(pids) == 0 {
 		found, err := discovery.FindDBProcesses(target)
 		if err != nil {
@@ -52,7 +63,7 @@ func main() {
 			os.Exit(1)
 		}
 		if len(found) == 0 {
-			fmt.Fprintf(os.Stderr, "no %s processes found. Start Postgres/ClickHouse, pass --pid, or use --all-procs.\n", target)
+			fmt.Fprintf(os.Stderr, "no %s processes found. Start Postgres/ClickHouse, pass --pid, --workload temp, or --all-procs.\n", target)
 			os.Exit(1)
 		}
 		if !*jsonFlag {
@@ -77,6 +88,26 @@ func main() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, *durationFlag)
 		defer cancel()
+	}
+
+	if wMode != workload.ModeNone {
+		logf := func(format string, args ...any) {
+			if !*jsonFlag {
+				fmt.Fprintf(os.Stderr, format+"\n", args...)
+			}
+		}
+		cleanupWorkload, err := workload.Start(ctx, workload.Config{
+			Mode:   wMode,
+			DSN:    *dsnFlag,
+			Rows:   *workloadRowsFlag,
+			SizeMB: *workloadSizeFlag,
+			Logf:   logf,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to start workload: %v\n", err)
+			os.Exit(1)
+		}
+		defer cleanupWorkload()
 	}
 
 	opts := profiler.Options{

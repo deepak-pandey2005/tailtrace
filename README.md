@@ -38,4 +38,11 @@ sudo ./bin/tailtrace --pid 1234,1235 --duration 30s --json-out report.json
 
 # Trace all processes on the host (useful for testing without a running DB)
 sudo ./bin/tailtrace --all-procs --duration 5s --top 3
+
+# Generate temporary local I/O data while profiling (auto-cleans on exit)
+sudo ./bin/tailtrace --workload temp --workload-size 32 --duration 10s
+
+# Generate temporary table data in Postgres or ClickHouse while profiling (auto-drops table on exit)
+sudo ./bin/tailtrace --target postgres --workload db --dsn "postgres://postgres:postgres@localhost:5432/postgres" --workload-rows 25000 --duration 30s
+sudo ./bin/tailtrace --target clickhouse --workload db --dsn "http://localhost:8123" --workload-rows 50000 --duration 30s
 ```
